@@ -42,7 +42,7 @@ from kivy.uix.screenmanager import ScreenManager, Screen, SlideTransition
 from kivy.uix.widget import Widget
 
 from kivy.graphics import (
-    Color, Rectangle, Line, Ellipse,
+    Color, Rectangle, RoundedRectangle, Line, Ellipse,
     PushMatrix, PopMatrix, Rotate, Translate
 )
 
@@ -62,8 +62,8 @@ from engine.all_fives import (
 # ========================
 BASE_TILE_W = dp(72)
 BASE_TILE_H = dp(36)
-BASE_SPACING = dp(8)
-BASE_MARGIN = dp(28)
+BASE_SPACING = dp(3)
+BASE_MARGIN = dp(20)
 
 # Pip colors by face value
 PIP_COLORS = {
@@ -398,7 +398,6 @@ class DominoView(Widget):
     def _redraw(self, *args):
         self.canvas.clear()
 
-        # Rotate around center if needed
         with self.canvas:
             if abs(self.angle) > 0.01:
                 PushMatrix()
@@ -406,37 +405,34 @@ class DominoView(Widget):
                 Rotate(angle=self.angle, axis=(0, 0, 1))
                 Translate(-self.center_x, -self.center_y)
 
-            # Background
+            # Drop shadow (gray, offset slightly down-right)
+            Color(0.50, 0.50, 0.55, 0.30)
+            RoundedRectangle(
+                pos=(self.x + dp(2), self.y - dp(2)),
+                size=self.size,
+                radius=[dp(6)]
+            )
+
+            # Tile background
             if self.face_down:
                 Color(0.72, 0.76, 0.84, 1)
             elif self.selected:
                 Color(0.78, 0.93, 0.78, 1)
             else:
-                Color(0.97, 0.97, 0.97, 1)
-            Rectangle(pos=self.pos, size=self.size)
+                Color(1, 1, 1, 1)
+            RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(6)])
 
-            # 3D bevel effect
-            bw = max(dp(1.2), min(self.width, self.height) * 0.045)
-            # highlight: top + left
-            Color(1, 1, 1, 0.80)
-            Line(points=[self.x, self.top - bw * 0.5, self.right, self.top - bw * 0.5], width=bw)
-            Line(points=[self.x + bw * 0.5, self.y, self.x + bw * 0.5, self.top], width=bw)
-            # shadow: bottom + right
-            Color(0.30, 0.30, 0.36, 0.70)
-            Line(points=[self.x, self.y + bw * 0.5, self.right, self.y + bw * 0.5], width=bw)
-            Line(points=[self.right - bw * 0.5, self.y, self.right - bw * 0.5, self.top], width=bw)
-
-            # Outer border
-            Color(0.12, 0.12, 0.18, 1)
-            Line(rectangle=(self.x, self.y, self.width, self.height), width=1.0)
+            # Thin gray border
+            Color(0.70, 0.70, 0.75, 1)
+            Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(6)), width=1.0)
 
             # Divider (only when face-up)
             if not self.face_down:
-                Color(0.12, 0.12, 0.18, 1)
+                Color(0.70, 0.70, 0.75, 1)
                 if self.orientation == "h":
-                    Line(points=[self.center_x, self.y, self.center_x, self.top], width=1.0)
+                    Line(points=[self.center_x, self.y + dp(4), self.center_x, self.top - dp(4)], width=1.0)
                 else:
-                    Line(points=[self.x, self.center_y, self.right, self.center_y], width=1.0)
+                    Line(points=[self.x + dp(4), self.center_y, self.right - dp(4), self.center_y], width=1.0)
 
         self._draw_pips()
 
@@ -536,12 +532,12 @@ class SeatWidget(BoxLayout):
             self._bg = Rectangle(pos=self.pos, size=self.size)
         self.bind(pos=self._upd_bg, size=self._upd_bg)
 
-        self.robot_label = Label(text="[BOT]", font_size=dp(10), size_hint=(1, None),
+        self.robot_label = Label(text="⚙", font_size=dp(18), size_hint=(1, None),
                                   height=dp(20), color=(0.55, 0.75, 1, 1))
-        self.score_label = Label(text="0\nPTS", font_size=dp(13), size_hint=(1, None),
-                                  height=dp(28), color=(1, 1, 1, 1), halign="center")
-        self.title_label = Label(text=title, font_size=dp(10), size_hint=(1, None),
-                                  height=dp(14), color=(0.6, 0.75, 1, 1))
+        self.score_label = Label(text="0", font_size=dp(14), bold=True, size_hint=(1, None),
+                                  height=dp(22), color=(1, 1, 1, 1), halign="center")
+        self.title_label = Label(text=title, font_size=dp(9), size_hint=(1, None),
+                                  height=dp(12), color=(0.6, 0.75, 1, 1))
         self.hand_box = BoxLayout(orientation="vertical", spacing=dp(2))
 
         self.add_widget(self.robot_label)
@@ -566,6 +562,12 @@ class BoardRenderer:
         # move_code -> (x, y) marker position (center)
         self.move_anchors: Dict[str, Tuple[float, float]] = {}
 
+        # Space taken by seat widgets — renderer avoids these regions
+        self.left_inset   = 0.0
+        self.right_inset  = 0.0
+        self.top_inset    = 0.0
+        self.bottom_inset = 0.0
+
     @staticmethod
     def _is_double(d: Domino) -> bool:
         return d.a == d.b
@@ -577,11 +579,12 @@ class BoardRenderer:
         return "v" if self._is_double(domino) else "h"
 
     @staticmethod
-    def _fits(x: float, y: float, w: float, h: float, area_w: float, area_h: float, margin: float) -> bool:
+    def _fits(x: float, y: float, w: float, h: float,
+              area_x: float, area_y: float, area_w: float, area_h: float, margin: float) -> bool:
         return (
-            x >= margin and y >= margin and
-            x <= area_w - w - margin and
-            y <= area_h - h - margin
+            x >= area_x + margin and y >= area_y + margin and
+            x + w <= area_x + area_w - margin and
+            y + h <= area_y + area_h - margin
         )
 
     @staticmethod
@@ -597,17 +600,24 @@ class BoardRenderer:
         return ("E", "W") if d in ("N", "S") else ("N", "S")
 
     @staticmethod
-    def _choose_bend_dir(cur_dir: str, x: float, y: float, area_w: float, area_h: float) -> str:
+    def _display_domino(t: Domino, direction: str) -> Domino:
+        # E/S: .a is the connecting end and renders first — correct for DominoView
+        # N/W: .a is still the connecting end but DominoView draws it on the wrong side, so flip
+        return Domino(t.b, t.a) if direction in ("N", "W") else t
+
+    @staticmethod
+    def _choose_bend_dir(cur_dir: str, x: float, y: float,
+                         area_x: float, area_y: float, area_w: float, area_h: float) -> str:
         a, b = BoardRenderer._perp_dirs(cur_dir)
 
         def room_in(dir_):
             if dir_ == "E":
-                return area_w - x
+                return area_x + area_w - x
             if dir_ == "W":
-                return x
+                return x - area_x
             if dir_ == "N":
-                return area_h - y
-            return y
+                return area_y + area_h - y
+            return y - area_y
 
         return a if room_in(a) >= room_in(b) else b
 
@@ -628,7 +638,7 @@ class BoardRenderer:
         avail_h = max(1.0, float(area_h))
 
         s = min(1.0, avail_w / req_w, avail_h / req_h)
-        return max(0.55, min(1.0, s))
+        return max(0.28, min(1.0, s))
 
     def render(self, board: Board):
         # NOTE: Do not clear board_area here—GameScreen overlays markers + seats.
@@ -645,6 +655,14 @@ class BoardRenderer:
         # Window-absolute origin of the board area
         area_x = float(self.board_area.x)
         area_y = float(self.board_area.y)
+
+        # Shrink drawable area by seat insets so tiles don't render behind panels
+        area_x += self.left_inset
+        area_w -= self.left_inset + self.right_inset
+        area_y += self.bottom_inset
+        area_h -= self.top_inset + self.bottom_inset
+        if area_w < 20 or area_h < 20:
+            return
 
         scale = self._compute_scale(board, area_w, area_h)
         self._last_scale = scale
@@ -669,29 +687,156 @@ class BoardRenderer:
             if not tiles:
                 return
 
-            # Calculate per-tile widths (doubles are perpendicular = narrower)
             def _tile_draw_w(t):
                 return tile_h if (t.a == t.b) else tile_w
 
             total_chain_w = sum(_tile_draw_w(t) for t in tiles) + spacing * (len(tiles) - 1)
-            start_x = cx + tile_w / 2.0 - total_chain_w / 2.0
-            base_y = cy
 
-            x = start_x
-            for t in tiles:
-                is_dbl = (t.a == t.b)
-                orient = "v" if is_dbl else "h"
-                dv = DominoView(t, orientation=orient, tile_w=tile_w, tile_h=tile_h)
-                tw, th = dv.size
-                # center doubles vertically with other tiles
-                ty = base_y + (tile_h - th) / 2.0
-                dv.pos = (x, ty)
+            # --- Case A: all tiles fit in one centered row ---
+            si    = getattr(board, "spinner_index", None)
+            sv    = getattr(board, "spinner_value", None)
+            ns_ok = (si is not None and sv is not None
+                     and board._spinner_has_both_line_sides())
+
+            if total_chain_w <= area_w - margin * 2:
+                start_x = area_x + (area_w - total_chain_w) / 2.0
+                base_y  = area_y + (area_h - tile_h) * 0.55
+                x = start_x
+                for i, t in enumerate(tiles):
+                    is_dbl = (t.a == t.b)
+                    orient = "v" if is_dbl else "h"
+                    dv = DominoView(t, orientation=orient, tile_w=tile_w, tile_h=tile_h)
+                    tw, th = dv.size
+                    ty = base_y + (tile_h - th) / 2.0
+                    dv.pos = (x, ty)
+                    self.board_area.add_widget(dv)
+                    # Mark N/S anchors at the spinner tile so branch moves get markers
+                    if ns_ok and i == si:
+                        self.move_anchors["N"] = (x + tw / 2.0, ty + th + spacing * 0.7)
+                        self.move_anchors["S"] = (x + tw / 2.0, ty - spacing * 0.7)
+                    x += tw + spacing
+                end_x = x - spacing
+                self.move_anchors["L"] = (start_x - spacing * 0.7, base_y + tile_h * 0.5)
+                self.move_anchors["R"] = (end_x + spacing * 0.7,   base_y + tile_h * 0.5)
+                return
+
+            # --- Case B: chain is long — snake from upper-left, bend only when tile doesn't fit ---
+            cur_dir = "E"
+            cp      = area_x + margin
+            cross   = area_y + area_h - margin - tile_h * 0.5
+            last_bend_dir = None
+            first_rect    = None
+            last_rect     = None
+
+            for i, t in enumerate(tiles):
+                orient = self._orientation_for_arm(cur_dir, t)
+                dv = DominoView(self._display_domino(t, cur_dir), orientation=orient, tile_w=tile_w, tile_h=tile_h)
+                w, h = dv.size
+
+                if cur_dir == "E":
+                    x, y = cp, cross - h / 2
+                elif cur_dir == "W":
+                    x, y = cp - w, cross - h / 2
+                elif cur_dir == "N":
+                    x, y = cross - w / 2, cp
+                else:
+                    x, y = cross - w / 2, cp - h
+
+                # Only bend when the tile genuinely doesn't fit — no lookahead
+                if not self._fits(x, y, w, h, area_x, area_y, area_w, area_h, margin):
+                    new_dir = self._choose_bend_dir(cur_dir, x, y, area_x, area_y, area_w, area_h)
+                    if new_dir != last_bend_dir:
+                        old_dir = cur_dir
+                        cur_dir = new_dir
+                        last_bend_dir = new_dir
+
+                        orient = self._orientation_for_arm(cur_dir, t)
+                        dv = DominoView(self._display_domino(t, cur_dir), orientation=orient, tile_w=tile_w, tile_h=tile_h)
+                        w, h = dv.size
+
+                        old_orient = self._orientation_for_arm(old_dir, t)
+                        old_dv = DominoView(t, orientation=old_orient, tile_w=tile_w, tile_h=tile_h)
+                        ow, oh = old_dv.size
+
+                        if old_dir == "E":
+                            ox, oy = cp, cross - oh / 2
+                        elif old_dir == "W":
+                            ox, oy = cp - ow, cross - oh / 2
+                        elif old_dir == "N":
+                            ox, oy = cross - ow / 2, cp
+                        else:
+                            ox, oy = cross - ow / 2, cp - oh
+
+                        if cur_dir in ("N", "S"):
+                            cp = oy + oh + spacing if cur_dir == "N" else oy - spacing
+                            if old_dir == "E":
+                                cross = ox - spacing + w / 2
+                            else:  # W
+                                cross = ox + ow + spacing + w / 2
+                        else:  # E or W
+                            cp = ox + ow + spacing if cur_dir == "E" else ox - spacing
+                            if old_dir == "N":
+                                cross = oy - spacing + h / 2
+                            else:  # S
+                                cross = oy + oh + spacing + h / 2
+
+                        if cur_dir == "E":
+                            x, y = cp, cross - h / 2
+                        elif cur_dir == "W":
+                            x, y = cp - w, cross - h / 2
+                        elif cur_dir == "N":
+                            x, y = cross - w / 2, cp
+                        else:
+                            x, y = cross - w / 2, cp - h
+
+                x = min(max(area_x + margin, x), area_x + area_w - w - margin)
+                y = min(max(area_y + margin, y), area_y + area_h - h - margin)
+
+                dv.pos = (x, y)
                 self.board_area.add_widget(dv)
-                x += tw + spacing
+                # Mark N/S anchors at the spinner tile so branch moves get markers
+                if ns_ok and i == si:
+                    self.move_anchors["N"] = (x + w / 2.0, y + h + spacing * 0.7)
+                    self.move_anchors["S"] = (x + w / 2.0, y - spacing * 0.7)
 
-            end_x = x - spacing
-            self.move_anchors["L"] = (start_x - spacing * 0.7, base_y + tile_h * 0.5)
-            self.move_anchors["R"] = (end_x + spacing * 0.7, base_y + tile_h * 0.5)
+                if first_rect is None:
+                    first_rect = (x, y, w, h, cur_dir)
+                last_rect = (x, y, w, h, cur_dir)
+
+                if cur_dir == "E":
+                    cp = x + w + spacing
+                    cross = y + h / 2
+                elif cur_dir == "W":
+                    cp = x - spacing
+                    cross = y + h / 2
+                elif cur_dir == "N":
+                    cp = y + h + spacing
+                    cross = x + w / 2
+                else:
+                    cp = y - spacing
+                    cross = x + w / 2
+
+            if first_rect is not None:
+                fx, fy, fw, fh, fdir = first_rect
+                if fdir == "E":
+                    self.move_anchors["L"] = (fx - spacing * 0.7, fy + fh / 2)
+                elif fdir == "W":
+                    self.move_anchors["L"] = (fx + fw + spacing * 0.7, fy + fh / 2)
+                elif fdir == "N":
+                    self.move_anchors["L"] = (fx + fw / 2, fy - spacing * 0.7)
+                else:
+                    self.move_anchors["L"] = (fx + fw / 2, fy + fh + spacing * 0.7)
+
+            if last_rect is not None:
+                lx, ly, lw, lh, ldir = last_rect
+                if ldir == "E":
+                    self.move_anchors["R"] = (lx + lw + spacing * 0.7, ly + lh / 2)
+                elif ldir == "W":
+                    self.move_anchors["R"] = (lx - spacing * 0.7, ly + lh / 2)
+                elif ldir == "N":
+                    self.move_anchors["R"] = (lx + lw / 2, ly + lh + spacing * 0.7)
+                else:
+                    self.move_anchors["R"] = (lx + lw / 2, ly - spacing * 0.7)
             return
 
         # Branching/spinner
@@ -707,54 +852,136 @@ class BoardRenderer:
         # Anchors for N/E/S/W are just outside spinner unless that arm has tiles
         arms: Dict[str, List[Domino]] = getattr(board, "arm_tiles", {"N": [], "E": [], "S": [], "W": []})
 
-        start_pos = {
-            "N": (spinner_view.x, spinner_view.top + spacing),
-            "S": (spinner_view.x, spinner_view.y - tile_w - spacing),
-            "E": (spinner_view.right + spacing, spinner_view.center_y - tile_h / 2.0),
-            "W": (spinner_view.x - tile_w - spacing, spinner_view.center_y - tile_h / 2.0),
-        }
-
         # Default anchors at spinner exits (if arm empty they remain there)
         self.move_anchors["N"] = (spinner_view.center_x, spinner_view.top + spacing * 0.7)
         self.move_anchors["S"] = (spinner_view.center_x, spinner_view.y - spacing * 0.7)
         self.move_anchors["E"] = (spinner_view.right + spacing * 0.7, spinner_view.center_y)
         self.move_anchors["W"] = (spinner_view.x - spacing * 0.7, spinner_view.center_y)
 
-        # Draw arms and update anchors to the far end of each arm
+        # Draw arms using a connection-point approach so tiles always butt up
+        # exactly `spacing` apart regardless of whether they are doubles or not.
+        #
+        # cp   = the coordinate of the CONNECTING FACE of the next tile:
+        #          N → bottom edge of next tile (y)
+        #          S → top    edge of next tile (y)
+        #          E → left   edge of next tile (x)
+        #          W → right  edge of next tile (x)
+        # cross= the perpendicular-axis centre used to position tiles.
         for arm_dir in ("N", "E", "S", "W"):
             tiles = list(arms.get(arm_dir, []))
             if not tiles:
                 continue
 
-            x, y = start_pos[arm_dir]
             cur_dir = arm_dir
-            bends_used = 0
+            last_bend_dir = None
+            last_rect = None
 
-            last_rect = None  # (x,y,w,h,dir)
+            # Initialise cp / cross from the spinner edges
+            if arm_dir == "N":
+                cp    = spinner_view.top + spacing
+                cross = spinner_view.center_x
+            elif arm_dir == "S":
+                cp    = spinner_view.y - spacing
+                cross = spinner_view.center_x
+            elif arm_dir == "E":
+                cp    = spinner_view.right + spacing
+                cross = spinner_view.center_y
+            else:  # W
+                cp    = spinner_view.x - spacing
+                cross = spinner_view.center_y
 
             for t in tiles:
                 orient = self._orientation_for_arm(cur_dir, t)
-                dv = DominoView(t, orientation=orient, tile_w=tile_w, tile_h=tile_h)
+                dv = DominoView(self._display_domino(t, cur_dir), orientation=orient, tile_w=tile_w, tile_h=tile_h)
                 w, h = dv.size
 
-                if not self._fits(x, y, w, h, area_w, area_h, margin) and bends_used < 1:
-                    cur_dir = self._choose_bend_dir(cur_dir, x, y, area_w, area_h)
-                    bends_used += 1
-                    orient = self._orientation_for_arm(cur_dir, t)
-                    dv = DominoView(t, orientation=orient, tile_w=tile_w, tile_h=tile_h)
-                    w, h = dv.size
+                # Derive (x, y) = bottom-left corner from cp/cross
+                if cur_dir == "N":
+                    x, y = cross - w / 2.0, cp
+                elif cur_dir == "S":
+                    x, y = cross - w / 2.0, cp - h
+                elif cur_dir == "E":
+                    x, y = cp, cross - h / 2.0
+                else:  # W
+                    x, y = cp - w, cross - h / 2.0
 
-                if not self._fits(x, y, w, h, area_w, area_h, margin):
-                    x = min(max(margin, x), area_w - w - margin)
-                    y = min(max(margin, y), area_h - h - margin)
+                # Bend when approaching an edge (proactive, 3 tile-widths margin)
+                near_edge = (
+                    (cur_dir == "E" and area_x + area_w - x - w < tile_w * 3) or
+                    (cur_dir == "W" and x - area_x              < tile_w * 3) or
+                    (cur_dir == "N" and area_y + area_h - y - h < tile_w * 3) or
+                    (cur_dir == "S" and y - area_y              < tile_w * 3)
+                )
+                if near_edge or not self._fits(x, y, w, h, area_x, area_y, area_w, area_h, margin):
+                    new_dir = self._choose_bend_dir(cur_dir, x, y, area_x, area_y, area_w, area_h)
+                    if new_dir != last_bend_dir:
+                        old_dir = cur_dir
+                        cur_dir = new_dir
+                        last_bend_dir = new_dir
+
+                        # Re-orient tile for new direction
+                        orient = self._orientation_for_arm(cur_dir, t)
+                        dv = DominoView(self._display_domino(t, cur_dir), orientation=orient, tile_w=tile_w, tile_h=tile_h)
+                        w, h = dv.size
+
+                        # Transition cp/cross: derive from where we were in old direction
+                        # (using old-orientation size to find the tile corner)
+                        old_orient = self._orientation_for_arm(old_dir, t)
+                        old_dv = DominoView(t, orientation=old_orient,
+                                            tile_w=tile_w, tile_h=tile_h)
+                        ow, oh = old_dv.size
+
+                        if old_dir == "N":
+                            ox, oy = cross - ow / 2.0, cp
+                        elif old_dir == "S":
+                            ox, oy = cross - ow / 2.0, cp - oh
+                        elif old_dir == "E":
+                            ox, oy = cp, cross - oh / 2.0
+                        else:
+                            ox, oy = cp - ow, cross - oh / 2.0
+
+                        if cur_dir in ("N", "S"):
+                            cp = oy + oh + spacing if cur_dir == "N" else oy - spacing
+                            if old_dir == "E":
+                                cross = ox - spacing + w / 2.0
+                            else:  # W
+                                cross = ox + ow + spacing + w / 2.0
+                        else:  # E or W
+                            cp = ox + ow + spacing if cur_dir == "E" else ox - spacing
+                            if old_dir == "N":
+                                cross = oy - spacing + h / 2.0
+                            else:  # S
+                                cross = oy + oh + spacing + h / 2.0
+
+                        # Recompute (x, y) in new direction
+                        if cur_dir == "N":
+                            x, y = cross - w / 2.0, cp
+                        elif cur_dir == "S":
+                            x, y = cross - w / 2.0, cp - h
+                        elif cur_dir == "E":
+                            x, y = cp, cross - h / 2.0
+                        else:
+                            x, y = cp - w, cross - h / 2.0
+
+                # Hard clamp as absolute last resort
+                x = min(max(area_x + margin, x), area_x + area_w - w - margin)
+                y = min(max(area_y + margin, y), area_y + area_h - h - margin)
 
                 dv.pos = (x, y)
                 self.board_area.add_widget(dv)
                 last_rect = (x, y, w, h, cur_dir)
 
-                x, y = self._step(x, y, cur_dir, tile_w, spacing)
+                # Advance connection point by this tile's extent in the travel direction
+                if cur_dir == "N":
+                    cp = y + h + spacing
+                elif cur_dir == "S":
+                    cp = y - spacing
+                elif cur_dir == "E":
+                    cp = x + w + spacing
+                else:  # W
+                    cp = x - spacing
 
-            # Update anchor for this arm at the far end
+            # Update anchor to the open end of this arm
             if last_rect is not None:
                 lx, ly, lw, lh, ddir = last_rect
                 if ddir == "N":
@@ -772,19 +999,42 @@ class BoardRenderer:
 # ========================
 
 class HandPanel(BoxLayout):
-    """Styled panel for the player's hand: dark blue background + yellow-green border."""
+    """Styled panel for the player's hand: #1a2d50 background + gold glow border."""
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         with self.canvas.before:
-            Color(0.10, 0.20, 0.40, 1)
+            # Dark blue background: #1a2d50
+            Color(0.102, 0.176, 0.314, 1)
             self._bg = Rectangle(pos=self.pos, size=self.size)
-            Color(0.75, 0.95, 0.20, 1)
-            self._border = Line(rectangle=(self.x, self.y, self.width, self.height), width=dp(2))
+            # Outer glow layer (wide, low opacity)
+            Color(0.95, 0.78, 0.10, 0.28)
+            self._glow3 = Line(
+                rectangle=(self.x - dp(4), self.y - dp(4),
+                            self.width + dp(8), self.height + dp(8)),
+                width=dp(4)
+            )
+            # Mid glow layer
+            Color(0.95, 0.78, 0.10, 0.55)
+            self._glow2 = Line(
+                rectangle=(self.x - dp(1.5), self.y - dp(1.5),
+                            self.width + dp(3), self.height + dp(3)),
+                width=dp(2)
+            )
+            # Solid gold border
+            Color(0.95, 0.78, 0.10, 1.0)
+            self._border = Line(
+                rectangle=(self.x, self.y, self.width, self.height),
+                width=dp(1.5)
+            )
         self.bind(pos=self._upd, size=self._upd)
 
     def _upd(self, *_):
         self._bg.pos = self.pos
         self._bg.size = self.size
+        self._glow3.rectangle = (self.x - dp(4), self.y - dp(4),
+                                  self.width + dp(8), self.height + dp(8))
+        self._glow2.rectangle = (self.x - dp(1.5), self.y - dp(1.5),
+                                  self.width + dp(3), self.height + dp(3))
         self._border.rectangle = (self.x, self.y, self.width, self.height)
 
 
@@ -892,7 +1142,7 @@ class GameScreen(Screen):
         # - a board_layer for tiles
         # - a marker_layer for legal move markers
         # - seat widgets around the board
-        self.board_zone = FloatLayout(size_hint_y=0.62)
+        self.board_zone = FloatLayout(size_hint_y=0.68)
         main.add_widget(self.board_zone)
 
         self.board_layer = FloatLayout(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
@@ -905,41 +1155,54 @@ class GameScreen(Screen):
 
         # Seats (created once, populated in refresh)
         self.seat_left = SeatWidget("Bot 1")
-        self.seat_left.size = (dp(90), dp(220))
+        self.seat_left.size = (dp(72), dp(180))
         self.seat_left.pos_hint = {"x": 0.01, "center_y": 0.50}
 
         self.seat_right = SeatWidget("Bot 2")
-        self.seat_right.size = (dp(90), dp(220))
+        self.seat_right.size = (dp(72), dp(180))
         self.seat_right.pos_hint = {"right": 0.99, "center_y": 0.50}
 
         self.seat_top = SeatWidget("Bot 3")
-        self.seat_top.size = (dp(240), dp(90))
+        self.seat_top.size = (dp(240), dp(75))
         self.seat_top.pos_hint = {"center_x": 0.50, "top": 0.99}
         self.seat_top.orientation = "horizontal"
         self.seat_top.clear_widgets()
-        # rebuild top seat as horizontal arrangement
-        self.seat_top.title_label = Label(text="Bot 3", font_size=dp(12), size_hint=(None, 1), width=dp(55))
-        self.seat_top.score_label = Label(text="0", font_size=dp(12), size_hint=(None, 1), width=dp(55))
+        # rebuild top seat as horizontal arrangement: [name] [tiles] [score]
+        self.seat_top.title_label = Label(text="Bot 3", font_size=dp(10), size_hint=(None, 1),
+                                          width=dp(36), color=(0.65, 0.80, 1, 1))
         self.seat_top.hand_box = BoxLayout(orientation="horizontal", spacing=dp(3))
+        score_col = BoxLayout(orientation="vertical", size_hint=(None, 1), width=dp(52))
+        self.seat_top.score_label = Label(text="0", font_size=dp(16), bold=True,
+                                          size_hint=(1, None), height=dp(22),
+                                          color=(1, 1, 1, 1), halign="right")
+        pts_lbl = Label(text="PTS", font_size=dp(9), size_hint=(1, None), height=dp(12),
+                        color=(0.65, 0.80, 1, 1), halign="right")
+        score_col.add_widget(self.seat_top.score_label)
+        score_col.add_widget(pts_lbl)
         self.seat_top.add_widget(self.seat_top.title_label)
-        self.seat_top.add_widget(self.seat_top.score_label)
         self.seat_top.add_widget(self.seat_top.hand_box)
+        self.seat_top.add_widget(score_col)
 
         self.board_zone.add_widget(self.seat_left)
         self.board_zone.add_widget(self.seat_right)
         self.board_zone.add_widget(self.seat_top)
 
+        # Shrink drawable area so tiles don't render behind seat panels
+        self.board_renderer.left_inset  = dp(58)
+        self.board_renderer.right_inset = dp(58)
+        self.board_renderer.top_inset   = dp(62)
+
         # ---- HAND AREA ----
-        self.status_label = Label(text="", size_hint_y=0.04, font_size=dp(11),
+        self.status_label = Label(text="", size_hint_y=0.03, font_size=dp(11),
                                    color=(0.75, 0.85, 1, 1))
         main.add_widget(self.status_label)
 
-        hand_panel = HandPanel(orientation="horizontal", size_hint_y=0.26,
+        hand_panel = HandPanel(orientation="horizontal", size_hint_y=0.21,
                                padding=dp(6), spacing=dp(4))
         self.hand_layout = BoxLayout(orientation="horizontal", spacing=dp(6))
         self.hand_score_label = Label(
-            text="0\nPOINTS", font_size=dp(13), size_hint_x=0.28,
-            halign="center", valign="middle", color=(1, 1, 1, 1)
+            text="0\nPOINTS", font_size=dp(24), size_hint_x=0.28,
+            halign="center", valign="middle", color=(1, 1, 1, 1), bold=True
         )
         hand_panel.add_widget(self.hand_layout)
         hand_panel.add_widget(self.hand_score_label)
@@ -1236,38 +1499,35 @@ class GameScreen(Screen):
         app = App.get_running_app()
         gm = app.game_manager
 
-        # Hide all by default
         self.seat_left.opacity = 0
         self.seat_right.opacity = 0
         self.seat_top.opacity = 0
 
-        # Helper to fill a seat with compact face-down tiles
         def fill_seat(seat: SeatWidget, bot_player: Player, orientation: str):
             seat.opacity = 1
+            seat.robot_label.text = "⚙"
+            seat.score_label.text = str(bot_player.score)
             seat.title_label.text = bot_player.name
-            seat.score_label.text = f"{bot_player.score}\nPTS"
 
             seat.hand_box.clear_widgets()
             seat.hand_box.spacing = dp(2)
 
             if orientation == "vertical":
-                # Compact horizontal-look tiles stacked vertically
                 seat.hand_box.orientation = "vertical"
                 for t in bot_player.hand:
                     dv = DominoView(t, orientation="h",
-                                    tile_w=dp(62), tile_h=dp(14),
-                                    angle=0.0, tappable=False, face_down=True)
+                                    tile_w=dp(46), tile_h=dp(10),
+                                    tappable=False, face_down=True)
                     seat.hand_box.add_widget(dv)
             else:
                 seat.hand_box.orientation = "horizontal"
                 for t in bot_player.hand:
                     dv = DominoView(t, orientation="v",
-                                    tile_w=dp(18), tile_h=dp(30),
-                                    angle=0.0, tappable=False, face_down=True)
+                                    tile_w=dp(12), tile_h=dp(22),
+                                    tappable=False, face_down=True)
                     seat.hand_box.add_widget(dv)
 
-        # Map bots to seats: Bot1 left, Bot2 right, Bot3 top (if present)
-        bots = gm.players[1:]  # all bots
+        bots = gm.players[1:]
         if len(bots) >= 1:
             fill_seat(self.seat_left, bots[0], orientation="vertical")
         if len(bots) >= 2:
