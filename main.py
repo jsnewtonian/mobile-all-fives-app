@@ -516,38 +516,50 @@ class PlacementMarker(Button):
 
 
 # ========================
-# Seat widget for bots
+# Bot card widget (compact row across the top)
 # ========================
 
-class SeatWidget(BoxLayout):
-    def __init__(self, title: str, **kwargs):
+class BotCard(BoxLayout):
+    def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.orientation = "vertical"
-        self.size_hint = (None, None)
+        self.size_hint_x = 1
         self.padding = dp(4)
-        self.spacing = dp(2)
+        self.spacing = dp(1)
 
         with self.canvas.before:
-            Color(*PANEL_DARK)
-            self._bg = Rectangle(pos=self.pos, size=self.size)
-        self.bind(pos=self._upd_bg, size=self._upd_bg)
+            self._bg_col = Color(*PANEL_DARK)
+            self._bg = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(5)])
+            self._bd_col = Color(0.4, 0.7, 1.0, 0)
+            self._bd = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(5)), width=dp(1.5))
+        self.bind(pos=self._upd, size=self._upd)
 
-        self.robot_label = Label(text="⚙", font_size=dp(18), size_hint=(1, None),
-                                  height=dp(20), color=(0.55, 0.75, 1, 1))
-        self.score_label = Label(text="0", font_size=dp(14), bold=True, size_hint=(1, None),
-                                  height=dp(22), color=(1, 1, 1, 1), halign="center")
-        self.title_label = Label(text=title, font_size=dp(9), size_hint=(1, None),
-                                  height=dp(12), color=(0.6, 0.75, 1, 1))
-        self.hand_box = BoxLayout(orientation="vertical", spacing=dp(2))
+        self.name_lbl  = Label(text="Bot",    font_size=dp(9),  size_hint_y=None,
+                               height=dp(14), color=(0.65, 0.80, 1, 1))
+        self.score_lbl = Label(text="0",      font_size=dp(16), bold=True,
+                               size_hint_y=None, height=dp(22), color=(1, 1, 1, 1))
+        self.tiles_lbl = Label(text="5 tiles", font_size=dp(9), size_hint_y=None,
+                               height=dp(14), color=(0.75, 0.85, 1, 1))
+        self.add_widget(self.name_lbl)
+        self.add_widget(self.score_lbl)
+        self.add_widget(self.tiles_lbl)
 
-        self.add_widget(self.robot_label)
-        self.add_widget(self.score_label)
-        self.add_widget(self.title_label)
-        self.add_widget(self.hand_box)
-
-    def _upd_bg(self, *_):
+    def _upd(self, *_):
         self._bg.pos = self.pos
         self._bg.size = self.size
+        self._bd.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(5))
+
+    def refresh(self, player, is_active: bool):
+        self.name_lbl.text = player.name
+        self.score_lbl.text = str(player.score)
+        n = len(player.hand)
+        self.tiles_lbl.text = f"{n} tile{'s' if n != 1 else ''}"
+        if is_active:
+            self._bg_col.rgba = (0.12, 0.28, 0.55, 1)
+            self._bd_col.a = 1.0
+        else:
+            self._bg_col.rgba = PANEL_DARK
+            self._bd_col.a = 0.0
 
 
 # ========================
@@ -702,14 +714,14 @@ class BoardRenderer:
                 start_x = area_x + (area_w - total_chain_w) / 2.0
                 base_y  = area_y + (area_h - tile_h) * 0.55
                 x = start_x
+                pending = []
                 for i, t in enumerate(tiles):
                     is_dbl = (t.a == t.b)
                     orient = "v" if is_dbl else "h"
                     dv = DominoView(t, orientation=orient, tile_w=tile_w, tile_h=tile_h)
                     tw, th = dv.size
                     ty = base_y + (tile_h - th) / 2.0
-                    dv.pos = (x, ty)
-                    self.board_area.add_widget(dv)
+                    pending.append((dv, x, ty))
                     # Mark N/S anchors at the spinner tile so branch moves get markers
                     if ns_ok and i == si:
                         self.move_anchors["N"] = (x + tw / 2.0, ty + th + spacing * 0.7)
@@ -718,6 +730,18 @@ class BoardRenderer:
                 end_x = x - spacing
                 self.move_anchors["L"] = (start_x - spacing * 0.7, base_y + tile_h * 0.5)
                 self.move_anchors["R"] = (end_x + spacing * 0.7,   base_y + tile_h * 0.5)
+                bmin_x = min(px for _, px, _  in pending)
+                bmin_y = min(py for _,  _, py in pending)
+                bmax_x = max(px + v.width  for v, px, _  in pending)
+                bmax_y = max(py + v.height for v, _,  py in pending)
+                dx = (area_x + area_w / 2.0) - (bmin_x + bmax_x) / 2.0
+                dy = (area_y + area_h / 2.0) - (bmin_y + bmax_y) / 2.0
+                for code in list(self.move_anchors):
+                    ax, ay = self.move_anchors[code]
+                    self.move_anchors[code] = (ax + dx, ay + dy)
+                for v, px, py in pending:
+                    v.pos = (px + dx, py + dy)
+                    self.board_area.add_widget(v)
                 return
 
             # --- Case B: chain is long — snake from upper-left, bend only when tile doesn't fit ---
@@ -727,6 +751,7 @@ class BoardRenderer:
             last_bend_dir = None
             first_rect    = None
             last_rect     = None
+            pending       = []
 
             for i, t in enumerate(tiles):
                 orient = self._orientation_for_arm(cur_dir, t)
@@ -792,8 +817,7 @@ class BoardRenderer:
                 x = min(max(area_x + margin, x), area_x + area_w - w - margin)
                 y = min(max(area_y + margin, y), area_y + area_h - h - margin)
 
-                dv.pos = (x, y)
-                self.board_area.add_widget(dv)
+                pending.append((dv, x, y))
                 # Mark N/S anchors at the spinner tile so branch moves get markers
                 if ns_ok and i == si:
                     self.move_anchors["N"] = (x + w / 2.0, y + h + spacing * 0.7)
@@ -837,6 +861,18 @@ class BoardRenderer:
                     self.move_anchors["R"] = (lx + lw / 2, ly + lh + spacing * 0.7)
                 else:
                     self.move_anchors["R"] = (lx + lw / 2, ly - spacing * 0.7)
+            bmin_x = min(px for _, px, _  in pending)
+            bmin_y = min(py for _,  _, py in pending)
+            bmax_x = max(px + v.width  for v, px, _  in pending)
+            bmax_y = max(py + v.height for v, _,  py in pending)
+            dx = (area_x + area_w / 2.0) - (bmin_x + bmax_x) / 2.0
+            dy = (area_y + area_h / 2.0) - (bmin_y + bmax_y) / 2.0
+            for code in list(self.move_anchors):
+                ax, ay = self.move_anchors[code]
+                self.move_anchors[code] = (ax + dx, ay + dy)
+            for v, px, py in pending:
+                v.pos = (px + dx, py + dy)
+                self.board_area.add_widget(v)
             return
 
         # Branching/spinner
@@ -844,10 +880,11 @@ class BoardRenderer:
         if sv is None:
             return
 
+        pending = []
         spinner_domino = Domino(sv, sv)
         spinner_view = DominoView(spinner_domino, orientation="v", tile_w=tile_w, tile_h=tile_h)
         spinner_view.pos = (cx + (tile_w - tile_h) / 2.0, cy - (tile_w - tile_h) / 2.0)
-        self.board_area.add_widget(spinner_view)
+        pending.append((spinner_view, spinner_view.x, spinner_view.y))
 
         # Anchors for N/E/S/W are just outside spinner unless that arm has tiles
         arms: Dict[str, List[Domino]] = getattr(board, "arm_tiles", {"N": [], "E": [], "S": [], "W": []})
@@ -905,14 +942,7 @@ class BoardRenderer:
                 else:  # W
                     x, y = cp - w, cross - h / 2.0
 
-                # Bend when approaching an edge (proactive, 3 tile-widths margin)
-                near_edge = (
-                    (cur_dir == "E" and area_x + area_w - x - w < tile_w * 3) or
-                    (cur_dir == "W" and x - area_x              < tile_w * 3) or
-                    (cur_dir == "N" and area_y + area_h - y - h < tile_w * 3) or
-                    (cur_dir == "S" and y - area_y              < tile_w * 3)
-                )
-                if near_edge or not self._fits(x, y, w, h, area_x, area_y, area_w, area_h, margin):
+                if not self._fits(x, y, w, h, area_x, area_y, area_w, area_h, margin):
                     new_dir = self._choose_bend_dir(cur_dir, x, y, area_x, area_y, area_w, area_h)
                     if new_dir != last_bend_dir:
                         old_dir = cur_dir
@@ -967,8 +997,7 @@ class BoardRenderer:
                 x = min(max(area_x + margin, x), area_x + area_w - w - margin)
                 y = min(max(area_y + margin, y), area_y + area_h - h - margin)
 
-                dv.pos = (x, y)
-                self.board_area.add_widget(dv)
+                pending.append((dv, x, y))
                 last_rect = (x, y, w, h, cur_dir)
 
                 # Advance connection point by this tile's extent in the travel direction
@@ -992,6 +1021,19 @@ class BoardRenderer:
                     self.move_anchors[arm_dir] = (lx + lw + spacing * 0.7, ly + lh / 2.0)
                 else:  # W
                     self.move_anchors[arm_dir] = (lx - spacing * 0.7, ly + lh / 2.0)
+
+        bmin_x = min(px for _, px, _  in pending)
+        bmin_y = min(py for _,  _, py in pending)
+        bmax_x = max(px + v.width  for v, px, _  in pending)
+        bmax_y = max(py + v.height for v, _,  py in pending)
+        dx = (area_x + area_w / 2.0) - (bmin_x + bmax_x) / 2.0
+        dy = (area_y + area_h / 2.0) - (bmin_y + bmax_y) / 2.0
+        for code in list(self.move_anchors):
+            ax, ay = self.move_anchors[code]
+            self.move_anchors[code] = (ax + dx, ay + dy)
+        for v, px, py in pending:
+            v.pos = (px + dx, py + dy)
+            self.board_area.add_widget(v)
 
 
 # ========================
@@ -1137,12 +1179,19 @@ class GameScreen(Screen):
 
         main.add_widget(top_bar)
 
+        # ---- BOT ROW (compact cards above the board) ----
+        self.bot_row = BoxLayout(orientation="horizontal", size_hint_y=0.11,
+                                 padding=dp(4), spacing=dp(4))
+        self.bot_cards: List[BotCard] = []
+        for _ in range(3):
+            card = BotCard()
+            card.opacity = 0
+            self.bot_cards.append(card)
+            self.bot_row.add_widget(card)
+        main.add_widget(self.bot_row)
+
         # ---- BOARD ZONE ----
-        # A FloatLayout that contains:
-        # - a board_layer for tiles
-        # - a marker_layer for legal move markers
-        # - seat widgets around the board
-        self.board_zone = FloatLayout(size_hint_y=0.68)
+        self.board_zone = FloatLayout(size_hint_y=0.58)
         main.add_widget(self.board_zone)
 
         self.board_layer = FloatLayout(size_hint=(1, 1), pos_hint={"x": 0, "y": 0})
@@ -1152,45 +1201,10 @@ class GameScreen(Screen):
         self.board_zone.add_widget(self.marker_layer)
 
         self.board_renderer = BoardRenderer(self.board_layer)
-
-        # Seats (created once, populated in refresh)
-        self.seat_left = SeatWidget("Bot 1")
-        self.seat_left.size = (dp(72), dp(180))
-        self.seat_left.pos_hint = {"x": 0.01, "center_y": 0.50}
-
-        self.seat_right = SeatWidget("Bot 2")
-        self.seat_right.size = (dp(72), dp(180))
-        self.seat_right.pos_hint = {"right": 0.99, "center_y": 0.50}
-
-        self.seat_top = SeatWidget("Bot 3")
-        self.seat_top.size = (dp(240), dp(75))
-        self.seat_top.pos_hint = {"center_x": 0.50, "top": 0.99}
-        self.seat_top.orientation = "horizontal"
-        self.seat_top.clear_widgets()
-        # rebuild top seat as horizontal arrangement: [name] [tiles] [score]
-        self.seat_top.title_label = Label(text="Bot 3", font_size=dp(10), size_hint=(None, 1),
-                                          width=dp(36), color=(0.65, 0.80, 1, 1))
-        self.seat_top.hand_box = BoxLayout(orientation="horizontal", spacing=dp(3))
-        score_col = BoxLayout(orientation="vertical", size_hint=(None, 1), width=dp(52))
-        self.seat_top.score_label = Label(text="0", font_size=dp(16), bold=True,
-                                          size_hint=(1, None), height=dp(22),
-                                          color=(1, 1, 1, 1), halign="right")
-        pts_lbl = Label(text="PTS", font_size=dp(9), size_hint=(1, None), height=dp(12),
-                        color=(0.65, 0.80, 1, 1), halign="right")
-        score_col.add_widget(self.seat_top.score_label)
-        score_col.add_widget(pts_lbl)
-        self.seat_top.add_widget(self.seat_top.title_label)
-        self.seat_top.add_widget(self.seat_top.hand_box)
-        self.seat_top.add_widget(score_col)
-
-        self.board_zone.add_widget(self.seat_left)
-        self.board_zone.add_widget(self.seat_right)
-        self.board_zone.add_widget(self.seat_top)
-
-        # Shrink drawable area so tiles don't render behind seat panels
-        self.board_renderer.left_inset  = dp(58)
-        self.board_renderer.right_inset = dp(58)
-        self.board_renderer.top_inset   = dp(62)
+        # No seat insets — board gets the full rectangle
+        self.board_renderer.left_inset  = 0
+        self.board_renderer.right_inset = 0
+        self.board_renderer.top_inset   = 0
 
         # ---- HAND AREA ----
         self.status_label = Label(text="", size_hint_y=0.03, font_size=dp(11),
@@ -1453,7 +1467,7 @@ class GameScreen(Screen):
         self.board_renderer.render(gm.board)
 
         # Seats render (bots)
-        self._refresh_seats()
+        self._refresh_bot_row()
 
         # Hand render (human)
         self._refresh_human_hand()
@@ -1495,45 +1509,16 @@ class GameScreen(Screen):
             dv.selected = (gm.selected_tile_index == i)
             self.hand_layout.add_widget(dv)
 
-    def _refresh_seats(self):
+    def _refresh_bot_row(self):
         app = App.get_running_app()
         gm = app.game_manager
-
-        self.seat_left.opacity = 0
-        self.seat_right.opacity = 0
-        self.seat_top.opacity = 0
-
-        def fill_seat(seat: SeatWidget, bot_player: Player, orientation: str):
-            seat.opacity = 1
-            seat.robot_label.text = "⚙"
-            seat.score_label.text = str(bot_player.score)
-            seat.title_label.text = bot_player.name
-
-            seat.hand_box.clear_widgets()
-            seat.hand_box.spacing = dp(2)
-
-            if orientation == "vertical":
-                seat.hand_box.orientation = "vertical"
-                for t in bot_player.hand:
-                    dv = DominoView(t, orientation="h",
-                                    tile_w=dp(46), tile_h=dp(10),
-                                    tappable=False, face_down=True)
-                    seat.hand_box.add_widget(dv)
-            else:
-                seat.hand_box.orientation = "horizontal"
-                for t in bot_player.hand:
-                    dv = DominoView(t, orientation="v",
-                                    tile_w=dp(12), tile_h=dp(22),
-                                    tappable=False, face_down=True)
-                    seat.hand_box.add_widget(dv)
-
         bots = gm.players[1:]
-        if len(bots) >= 1:
-            fill_seat(self.seat_left, bots[0], orientation="vertical")
-        if len(bots) >= 2:
-            fill_seat(self.seat_right, bots[1], orientation="vertical")
-        if len(bots) >= 3:
-            fill_seat(self.seat_top, bots[2], orientation="horizontal")
+        for i, card in enumerate(self.bot_cards):
+            if i < len(bots):
+                card.opacity = 1
+                card.refresh(bots[i], is_active=(gm.current_pi == i + 1))
+            else:
+                card.opacity = 0
 
     # ------------------------
     # Interactions
